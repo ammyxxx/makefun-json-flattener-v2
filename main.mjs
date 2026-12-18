@@ -1,142 +1,85 @@
-import fs from 'node:fs';
-const inDir=process.env.MAKEFUN_INPUT_DIR||'/input',outDir=process.env.MAKEFUN_OUTPUT_DIR||'/output';
-let names=[];
-try{names=fs.readdirSync(inDir).filter(n=>n.endsWith('.in')).sort()}catch(e){}
-let raw,out=null;
-if(names.length){
-  raw=fs.readFileSync(inDir+'/'+names[0],'utf8');
-  try{fs.mkdirSync(outDir,{recursive:true})}catch(e){}
-  out=outDir+'/'+names[0].slice(0,-3)+'.out';
-}else if(process.argv[2]){
-  raw=fs.readFileSync(process.argv[2],'utf8');
-}else{
-  raw=fs.readFileSync(0,'utf8');
+import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+const inputDir = process.env.MAKEFUN_INPUT_DIR || "/input";
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+
+const inputName = readdirSync(inputDir).find((name) => name.endsWith(".in"));
+if (!inputName) throw new Error("no .in file found");
+
+const rows = JSON.parse(readFileSync(join(inputDir, inputName), "utf8"));
+
+const needsQuote = /[",\n\r]/;
+function escapeCsv(text) {
+  return needsQuote.test(text)
+    ? '"' + text.replaceAll('"', '""') + '"'
+    : text;
 }
-if(raw.charCodeAt(0)===0xFEFF)raw=raw.slice(1);
-const emit=s=>{if(out)fs.writeFileSync(out,s);else process.stdout.write(s)};
-let data;
-try{
-  data=/[0-9]{16,}/.test(raw)
-    ? JSON.parse(raw,(k,v,c)=>typeof v==='number'&&c&&c.source!==undefined&&String(v)!==c.source?{__raw:c.source}:v)
-    : JSON.parse(raw);
-}catch(e){if(raw.trim()===''){emit('\n');process.exit(0)}throw e}
-if(!Array.isArray(data))data=[data];
-if(!data.length){emit('\n');process.exit(0)}
-const special=/[",\n\r]/,bad=/["\\\u0000-\u001f\ud800-\udfff]/;
-function field(v){
- if(v===null)return'';
- if(v.__raw!==undefined)return v.__raw;
- const t=typeof v;
- if(t==='string')return esc(v);
- if(t==='number')return''+v;
- if(t==='boolean')return v?'true':'false';
- const len=v.length;if(!len)return'[]';
- let as=true,an=true;
- for(let i=0;i<len;i++){const e=v[i],et=typeof e;
-  if(et==='string'){an=false;if(as&&bad.test(e))as=false}
-  else if(et==='number')as=false;
-  else{as=an=false;break}}
- if(as)return'"[""'+v.join('"",""')+'""]"';
- if(an){const s='['+v.join(',')+']';return len>1?'"'+s+'"':s}
- const s=stringifyRaw(v);
- return special.test(s)?'"'+s.replaceAll('"','""')+'"':s;
-}
-function stringifyRaw(v){
- if(v===null)return'null';
- if(v.__raw!==undefined)return v.__raw;
- if(Array.isArray(v))return'['+v.map(stringifyRaw).join(',')+']';
- if(typeof v==='object')return'{'+Object.keys(v).map(k=>JSON.stringify(k)+':'+stringifyRaw(v[k])).join(',')+'}';
- return JSON.stringify(v);
-}
-const esc=s=>{if(s.length<=32){for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);
-  if(c===44||c===34||c===10||c===13)return'"'+s.replaceAll('"','""')+'"'}return s}
- return special.test(s)?'"'+s.replaceAll('"','""')+'"':s};
-const first=data[0];
-if(first!==null&&typeof first==='object'&&!Array.isArray(first)){
- try{
-  const paths=[],leaves=[];
-  const build=(obj,pre,depth)=>{
-   if(depth>4000)throw 0;
-   const keys=Object.keys(obj),kids=new Array(keys.length);
-   for(let i=0;i<keys.length;i++){
-    const v=obj[keys[i]],p=pre?pre+'.'+keys[i]:keys[i];
-    if(v!==null&&typeof v==='object'&&!Array.isArray(v)&&v.__raw===undefined)kids[i]=build(v,p,depth+1);
-    else{const leaf={pos:0,t:v===null?0:typeof v==='number'?1:typeof v==='string'?2:typeof v==='boolean'?3:0};
-     kids[i]=leaf;paths.push(p);leaves.push(leaf)}
-   }
-   return{keys,kids,n:keys.length};
-  };
-  const root=build(first,'',0);
-  if(paths.length&&paths.length<=8192){
-   const order=paths.map((p,i)=>i).sort((a,b)=>paths[a]<paths[b]?-1:1);
-   for(let i=1;i<order.length;i++)if(paths[order[i]]===paths[order[i-1]])throw 0;
-   order.forEach((li,pos)=>leaves[li].pos=pos);
-   const cells=new Array(paths.length),lines=new Array(data.length+1);
-   lines[0]=order.map(i=>esc(paths[i])).join(',');
-   let ok=true;
-   const walk=(node,obj)=>{
-    if(obj===null||typeof obj!=='object'||Array.isArray(obj))return false;
-    let c=0;for(const k in obj)c++;
-    if(c!==node.n)return false;
-    const keys=node.keys,kids=node.kids;
-    for(let i=0;i<keys.length;i++){
-     const v=obj[keys[i]],kid=kids[i];
-     if(kid.keys){if(!walk(kid,v))return false}
-     else{
-      if(v===undefined||(v!==null&&typeof v==='object'&&!Array.isArray(v)&&v.__raw===undefined))return false;
-      const t=kid.t;
-      cells[kid.pos]=t===1&&typeof v==='number'?''+v:t===2&&typeof v==='string'?esc(v):t===3&&(v===true||v===false)?(v?'true':'false'):field(v);
-     }
-    }
-    return true;
-   };
-   for(let r=0;r<data.length;r++){
-    if(!walk(root,data[r])){ok=false;break}
-    lines[r+1]=cells.join(',');
-   }
-   if(ok){emit(lines.join('\n')+'\n');process.exit(0)}
-  }
- }catch(e){if(e!==0&&!(e instanceof RangeError))throw e}
-}
-const cols=[],colIdx=new Map();
-const root={m:new Map(),col:-1,path:''};
-const stackO=[],stackN=[];
-let lines,cells,remap;
-for(let pass=0;pass<2;pass++){
- if(pass===1){
-  const order=cols.map((c,i)=>i).sort((a,b)=>cols[a]<cols[b]?-1:1);
-  remap=new Array(cols.length);order.forEach((v,i)=>remap[v]=i);
-  lines=new Array(data.length+1);lines[0]=order.map(i=>esc(cols[i])).join(',');
-  cells=new Array(cols.length);
- }
- for(let r=0;r<data.length;r++){
-  const row=data[r];
-  if(pass===1)cells.fill('');
-  if(row!==null&&typeof row==='object'&&!Array.isArray(row)){
-   stackO.push(row);stackN.push(root);
-   while(stackO.length){
-    const obj=stackO.pop(),node=stackN.pop();
-    for(const k in obj){
-     let child=node.m.get(k);
-     if(child===undefined){
-      child={m:new Map(),col:-1,path:node.path?node.path+'.'+k:k};
-      node.m.set(k,child);
-     }
-     const v=obj[k];
-     if(v!==null&&typeof v==='object'&&!Array.isArray(v)&&v.__raw===undefined){stackO.push(v);stackN.push(child)}
-     else if(pass===0){
-      if(child.col<0){
-       let col=colIdx.get(child.path);
-       if(col===undefined){col=cols.length;colIdx.set(child.path,col);cols.push(child.path)}
-       child.col=col;
+
+// Column names get a discovery id once; rows store ids, not strings,
+// so the output pass is pure array indexing with no string hashing.
+const columnIds = new Map();
+const columnNames = [];
+
+function flattenInto(obj, prefix, out) {
+  for (const key of Object.keys(obj)) {
+    const value = obj[key];
+    const path = prefix ? prefix + "." + key : key;
+    if (value === null) {
+      pushCell(out, path, "");
+    } else if (typeof value === "object") {
+      if (Array.isArray(value)) {
+        pushCell(out, path, escapeCsv(JSON.stringify(value)));
+      } else {
+        flattenInto(value, path, out);
       }
-     }
-     else cells[remap[child.col]]=field(v);
+    } else if (typeof value === "string") {
+      pushCell(out, path, escapeCsv(value));
+    } else if (typeof value === "number") {
+      pushCell(out, path, JSON.stringify(value));
+    } else {
+      pushCell(out, path, String(value));
     }
-   }
   }
-  if(pass===1)lines[r+1]=cells.join(',');
- }
 }
-emit(lines.join('\n')+'\n');
-process.exit(0);
+
+function pushCell(out, path, text) {
+  let id = columnIds.get(path);
+  if (id === undefined) {
+    id = columnNames.length;
+    columnIds.set(path, id);
+    columnNames.push(path);
+  }
+  out.push(id, text);
+}
+
+const flatRows = new Array(rows.length);
+for (let i = 0; i < rows.length; i++) {
+  const flat = [];
+  flattenInto(rows[i], "", flat);
+  flatRows[i] = flat;
+}
+
+const sortedColumns = [...columnNames].sort();
+const width = sortedColumns.length;
+const positionById = new Array(width);
+for (let i = 0; i < width; i++) {
+  positionById[columnIds.get(sortedColumns[i])] = i;
+}
+
+const lines = new Array(flatRows.length + 1);
+lines[0] = sortedColumns.map(escapeCsv).join(",");
+for (let r = 0; r < flatRows.length; r++) {
+  const cells = new Array(width).fill("");
+  const flat = flatRows[r];
+  for (let i = 0; i < flat.length; i += 2) {
+    cells[positionById[flat[i]]] = flat[i + 1];
+  }
+  lines[r + 1] = cells.join(",");
+}
+
+mkdirSync(outputDir, { recursive: true });
+writeFileSync(
+  join(outputDir, inputName.slice(0, -3) + ".out"),
+  lines.join("\n") + "\n",
+);
